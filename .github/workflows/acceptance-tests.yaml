@@ -8,7 +8,7 @@ on:
       - main
       - release-v*
 
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - synchronize
@@ -19,7 +19,7 @@ on:
       - release-v*
 
 concurrency:
-  group: acctest-${{ case(github.event_name == 'pull_request' || github.event_name == 'pull_request_target', github.event.pull_request.number, github.ref) }}
+  group: acctest-${{ case(github.event_name == 'pull_request', github.event.pull_request.number, github.ref) }}
   cancel-in-progress: true
 
 permissions: read-all
@@ -32,56 +32,42 @@ jobs:
       run:
         shell: bash
     outputs:
-      repository: ${{ steps.check.outputs.repository }}
-      ref: ${{ steps.check.outputs.ref }}
-      fork: ${{ steps.check.outputs.fork }}
       test: ${{ steps.check.outputs.test }}
       environment: ${{ steps.check.outputs.environment }}
     steps:
       - name: Check
         id: check
         env:
-          INPUT_PULL_REQUEST: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
-          INPUT_GITHUB_HEAD_REPO: ${{ case(github.event_name == 'pull_request' || github.event_name == 'pull_request_target', github.event.pull_request.head.repo.full_name, github.repository) }}
-          INPUT_GITHUB_HEAD_SHA: ${{ case(github.event_name == 'pull_request' || github.event_name == 'pull_request_target', github.event.pull_request.head.sha, github.sha) }}
-          INPUT_GITHUB_BASE_REPO: ${{ case(github.event_name == 'pull_request' || github.event_name == 'pull_request_target', github.event.pull_request.base.repo.full_name, github.repository) }}
+          INPUT_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+          INPUT_GITHUB_HEAD_REPO: ${{ case(github.event_name == 'pull_request', github.event.pull_request.head.repo.full_name, github.repository) }}
+          INPUT_GITHUB_BASE_REPO: ${{ case(github.event_name == 'pull_request', github.event.pull_request.base.repo.full_name, github.repository) }}
           INPUT_ACCTEST_LABEL_SET: ${{ contains(github.event.pull_request.labels.*.name, 'acctest') }}
           INPUT_ACCTEST_ENABLED: ${{ vars.GH_TEST_ENABLED == 'true' }}
         run: |
           set -euo pipefail
 
-          repository="${INPUT_GITHUB_HEAD_REPO}"
-          fork="true"
           test="false"
           environment="acctest-dotcom-untrusted"
 
           if [[ "${INPUT_ACCTEST_ENABLED}" != "true" ]]; then
             echo "::notice::Skipping live acceptance tests because GH_TEST_ENABLED is not true."
           elif [[ "${INPUT_PULL_REQUEST}" == "false" ]]; then
-            fork="false"
             test="true"
             environment="acctest-dotcom"
             echo "::notice::Running in ${GITHUB_EVENT_NAME} context, proceeding with tests."
           elif [[ "${INPUT_ACCTEST_LABEL_SET}" == "false" ]]; then
             echo "::notice::Skipping tests acctest label is not set."
+          elif [[ "${INPUT_GITHUB_HEAD_REPO}" == "${INPUT_GITHUB_BASE_REPO}" ]]; then
+            test="true"
+            environment="acctest-dotcom"
+            echo "::notice::Running in ${GITHUB_EVENT_NAME} context from the base repository, proceeding with tests."
           else
-            if [[ "${INPUT_GITHUB_HEAD_REPO}" == "${INPUT_GITHUB_BASE_REPO}" ]]; then
-              fork="false"
-              test="true"
-              environment="acctest-dotcom"
-              echo "::notice::Running in ${GITHUB_EVENT_NAME} context from the base repository, proceeding with tests."
-            else
-              test="true"
-              echo "::warning::Running in ${GITHUB_EVENT_NAME} context from a fork ${repository}, proceeding with tests."
-            fi
+            echo "::notice::Skipping live acceptance tests for fork pull request ${INPUT_GITHUB_HEAD_REPO}."
           fi
 
           {
-            echo "repository=${repository}"
-            echo "ref=${INPUT_GITHUB_HEAD_SHA}"
             echo "test=${test}"
             echo "environment=${environment}"
-            echo "fork=${fork}"
           } >> "${GITHUB_OUTPUT}"
 
   test:
@@ -107,26 +93,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ needs.setup.outputs.repository }}
-          ref: ${{ needs.setup.outputs.ref }}
-          allow-unsafe-pr-checkout: ${{ needs.setup.outputs.fork }}
           persist-credentials: false
-
-      - name: Check secrets
-        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
-        env:
-          INPUT_SECRETS: ${{ toJSON(secrets) }}
-          INPUT_ALLOWED_SECRETS: ${{ vars.GH_TEST_ALLOWED_SECRETS }}
-        run: |
-          set -eou pipefail
-
-          allowed_secrets="$(jq --raw-input --raw-output --compact-output 'split(",")' <<<"${INPUT_ALLOWED_SECRETS}")"
-
-          secret_keys="$(jq --raw-output --compact-output --argjson allowed "${allowed_secrets}" '[[. | to_entries[] | select(.value != "" and .value != "!NOSECRET!")] | from_entries | keys[] | ascii_upcase | select(test("^(?:(?:ACTIONS)|(?:GITHUB)|(?:TEST)|(?:GH_TEST))_") | not) | select((IN($allowed[]) | not))] | sort | join(",")' <<<"${INPUT_SECRETS}")"
-          if [[ -n "${secret_keys}" ]]; then
-            echo "::error::Unexpected secrets: ${secret_keys}"
-            exit 1
-          fi
 
       - name: Check credentials
         id: credentials
@@ -242,7 +209,7 @@ jobs:
 
   check:
     name: Check Acceptance Tests
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+    if: always() && github.event_name == 'pull_request'
     needs:
       - test
     runs-on: ubuntu-latest
