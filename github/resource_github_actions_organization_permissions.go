@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/google/go-github/v92/github"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -87,6 +88,12 @@ func resourceGithubActionsOrganizationPermissions() *schema.Resource {
 				Optional:    true,
 				Computed:    true, // TODO: Remove computed in v7
 				Description: "If all actions and reusable workflows in an organization require pinning to a specific SHA.",
+			},
+			"fork_pr_contributor_approval": {
+				Type:             schema.TypeString,
+				Optional:         true,
+				Description:      "Policy that controls when fork PR workflows require approval from a maintainer; this can be one of `first_time_contributors_new_to_github`, `first_time_contributors`, or `all_external_contributors`.",
+				ValidateDiagFunc: validation.ToDiagFunc(validation.StringInSlice([]string{"first_time_contributors_new_to_github", "first_time_contributors", "all_external_contributors"}, false)),
 			},
 		},
 	}
@@ -225,6 +232,10 @@ func resourceGithubActionsOrganizationPermissionsCreate(ctx context.Context, d *
 		}
 	}
 
+	if err := updateOrganizationForkPRContributorApproval(ctx, meta, d); err != nil {
+		return diag.FromErr(err)
+	}
+
 	d.SetId(meta.name)
 
 	return nil
@@ -303,6 +314,12 @@ func resourceGithubActionsOrganizationPermissionsRead(ctx context.Context, d *sc
 
 	if err := d.Set("sha_pinning_required", perm.GetSHAPinningRequired()); err != nil {
 		return diag.FromErr(err)
+	}
+
+	if _, ok := d.GetOk("fork_pr_contributor_approval"); ok {
+		if err := readOrganizationForkPRContributorApproval(ctx, meta, d); err != nil {
+			return diag.FromErr(err)
+		}
 	}
 
 	return nil
@@ -387,6 +404,10 @@ func resourceGithubActionsOrganizationPermissionsUpdate(ctx context.Context, d *
 				}
 			}
 		}
+	}
+
+	if err := updateOrganizationForkPRContributorApproval(ctx, meta, d); err != nil {
+		return diag.FromErr(err)
 	}
 
 	return nil
@@ -482,5 +503,58 @@ func resourceGithubActionsOrganizationPermissionsImport(ctx context.Context, d *
 		return nil, err
 	}
 
+	if err := readOrganizationForkPRContributorApproval(ctx, meta, d); err != nil {
+		return nil, err
+	}
+
 	return []*schema.ResourceData{d}, nil
+}
+
+func updateOrganizationForkPRContributorApproval(ctx context.Context, meta *Owner, d *schema.ResourceData) error {
+	v, ok := d.GetOk("fork_pr_contributor_approval")
+	if !ok {
+		return nil
+	}
+
+	policy, _ := v.(string)
+	req := github.ContributorApprovalPermissions{
+		ApprovalPolicy: policy,
+	}
+	if _, err := meta.v3client.Actions.UpdateOrganizationForkPRContributorApprovalPermissions(ctx, meta.name, req); err != nil {
+		return fmt.Errorf("update organization fork PR contributor approval permissions: %w", err)
+	}
+
+	return nil
+}
+
+func readOrganizationForkPRContributorApproval(ctx context.Context, meta *Owner, d *schema.ResourceData) error {
+	approval, _, err := meta.v3client.Actions.GetOrganizationForkPRContributorApprovalPermissions(ctx, meta.name)
+	if err != nil {
+		if isForkPRContributorApprovalUnavailable(err) {
+			tflog.Warn(ctx, "Unable to read organization fork PR contributor approval permissions; skipping.", map[string]any{
+				"org":   meta.name,
+				"error": err.Error(),
+			})
+			return nil
+		}
+
+		return fmt.Errorf("read organization fork PR contributor approval permissions: %w", err)
+	}
+
+	if policy := approval.GetApprovalPolicy(); policy != "" {
+		if err := d.Set("fork_pr_contributor_approval", policy); err != nil {
+			return fmt.Errorf("set fork_pr_contributor_approval: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func isForkPRContributorApprovalUnavailable(err error) bool {
+	ghErr, ok := errors.AsType[*github.ErrorResponse](err)
+	if !ok || ghErr.Response == nil {
+		return false
+	}
+
+	return ghErr.Response.StatusCode == http.StatusForbidden || ghErr.Response.StatusCode == http.StatusNotFound
 }

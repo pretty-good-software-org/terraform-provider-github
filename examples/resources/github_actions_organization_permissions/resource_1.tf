@@ -17,5 +17,6 @@ resource "github_actions_organization_permissions" "example" {
     verified_allowed     = true
   }
 
-  sha_pinning_required = true
+  sha_pinning_required         = true
+  fork_pr_contributor_approval = "first_time_contributors"
 }
