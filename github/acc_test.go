@@ -9,8 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/google/go-github/v89/github"
+	"github.com/google/go-github/v92/github"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 )
@@ -243,6 +244,8 @@ func getTestMeta(conf *testAccConfig) (*Owner, error) {
 		BaseURL:      conf.baseURL,
 		IsGHES:       conf.isGHES,
 		Owner:        conf.owner,
+		MaxRetries:   3,
+		RetryDelay:   time.Second,
 	}
 
 	if conf.authMode != anonymous {
@@ -413,8 +416,8 @@ func skipUnlessHasOrgUser2(t *testing.T) {
 	}
 }
 
-// func skipUnlessHasOrgUser3(t *testing.T) {
-// 	if testAccConf.testOrgUser3 == "" {
-// 		t.Skip("Skipping as no test org user 3 is configured")
-// 	}
-// }
+func skipUnlessHasOrgUser3(t *testing.T) {
+	if testAccConf.testOrgUser3 == "" {
+		t.Skip("Skipping as no test org user 3 is configured")
+	}
+}

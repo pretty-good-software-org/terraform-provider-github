@@ -22,14 +22,14 @@ and [`tests.instructions.md`](tests.instructions.md)) - this file does
 >
 > - Only report `HIGH` and `MEDIUM` findings. Do not report `LOW` or nits.
 > - Do not flag formatting, import ordering, identifier style, comment
-> prose, or speculative refactors. Those belong to linters (`gofmt`,
-> `goimports`, `go vet`, `golangci-lint`) and human reviewers, not CCR.
-> - The Go-version anchors in `copilot-instructions.md` (Go 1.26, loop
-> variable scoping, `range over int`, etc.) take precedence over any
-> pre-1.22 patterns implied below.
+>   prose, or speculative refactors. Those belong to linters (`gofmt`,
+>   `goimports`, `go vet`, `golangci-lint`) and human reviewers, not CCR.
+> - The Go-version anchors in `copilot-instructions.md` (Go 1.27, loop
+>   variable scoping, `range over int`, etc.) take precedence over any
+>   pre-1.22 patterns implied below.
 > - The repo-specific exception in `schema-and-state.instructions.md`
-> ("no read-after-write" in create/update) still holds even though
-> generic Go style might suggest otherwise.
+>   ("no read-after-write" in create/update) still holds even though
+>   generic Go style might suggest otherwise.
 >
 > Use the rest of this file as background for *what idiomatic Go looks
 > like*. Only escalate a Go-style observation into a comment when it
@@ -120,7 +120,7 @@ Follow idiomatic Go practices and community standards when writing Go code. Thes
 - Write comments in complete sentences in English by default
 - Translate comments to other languages only upon specific user request
 - Start sentences with the name of the thing being described
-- Package comments should start with "Package [name]"
+- Package comments should start with "Package <name>"
 - Use line comments (`//`) for most comments
 - Use block comments (`/* */`) sparingly, mainly for package documentation
 - Document why, not what, unless the what is complex
@@ -210,12 +210,12 @@ Follow idiomatic Go practices and community standards when writing Go code. Thes
 - WaitGroup usage by Go version:
   - If `go >= 1.25` in `go.mod`, use the new `WaitGroup.Go` method ([documentation](https://pkg.go.dev/sync#WaitGroup)):
 
-    ```go
-    var wg sync.WaitGroup
-    wg.Go(task1)
-    wg.Go(task2)
-    wg.Wait()
-    ```
+		```go
+		var wg sync.WaitGroup
+		wg.Go(task1)
+		wg.Go(task2)
+		wg.Wait()
+		```
 
   - If `go < 1.25`, use the classic `Add`/`Done` pattern
 
@@ -285,33 +285,21 @@ Follow idiomatic Go practices and community standards when writing Go code. Thes
 ### I/O: Readers and Buffers
 
 - Most `io.Reader` streams are consumable once; reading advances state. Do not assume a reader can be re-read without special handling
-
 - If you must read data multiple times, buffer it once and recreate readers on demand:
-
   - Use `io.ReadAll` (or a limited read) to obtain `[]byte`, then create fresh readers via `bytes.NewReader(buf)` or `bytes.NewBuffer(buf)` for each reuse
   - For strings, use `strings.NewReader(s)`; you can `Seek(0, io.SeekStart)` on `*bytes.Reader` to rewind
-
 - For HTTP requests, do not reuse a consumed `req.Body`. Instead:
-
   - Keep the original payload as `[]byte` and set `req.Body = io.NopCloser(bytes.NewReader(buf))` before each send
   - Prefer configuring `req.GetBody` so the transport can recreate the body for redirects/retries: `req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(buf)), nil }`
-
 - To duplicate a stream while reading, use `io.TeeReader` (copy to a buffer while passing through) or write to multiple sinks with `io.MultiWriter`
-
 - Reusing buffered readers: call `(*bufio.Reader).Reset(r)` to attach to a new underlying reader; do not expect it to "rewind" unless the source supports seeking
-
 - For large payloads, avoid unbounded buffering; consider streaming, `io.LimitReader`, or on-disk temporary storage to control memory
-
 - Use `io.Pipe` to stream without buffering the whole payload:
-
   - Write to `*io.PipeWriter` in a separate goroutine while the reader consumes
   - Always close the writer; use `CloseWithError(err)` on failures
   - `io.Pipe` is for streaming, not rewinding or making readers reusable
-
 - **Warning:** When using `io.Pipe` (especially with multipart writers), all writes must be performed in strict, sequential order. Do not write concurrently or out of order - multipart boundaries and chunk order must be preserved. Out-of-order or parallel writes can corrupt the stream and result in errors.
-
 - Streaming multipart/form-data with `io.Pipe`:
-
   - `pr, pw := io.Pipe()`; `mw := multipart.NewWriter(pw)`; use `pr` as the HTTP request body
   - Set `Content-Type` to `mw.FormDataContentType()`
   - In a goroutine: write all parts to `mw` in the correct order; on error `pw.CloseWithError(err)`; on success `mw.Close()` then `pw.Close()`
