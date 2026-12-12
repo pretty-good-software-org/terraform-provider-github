@@ -105,6 +105,7 @@ eventually-consistent endpoints. See
 - Flag new N+1 access patterns over GitHub APIs.
 
 - Verify pagination is handled on any endpoint that returns a list.
+
   Prefer the iterator pattern that `google/go-github` exposes via its
   generated `*Iter` methods, which return `iter.Seq2[T, error]` and
   walk every page automatically:
