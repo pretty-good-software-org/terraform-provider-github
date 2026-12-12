@@ -1,0 +1,1 @@
+terraform import github_enterprise_audit_log_stream.s3 my-enterprise/12345
