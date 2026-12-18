@@ -78,11 +78,26 @@ jobs:
             --certificate-oidc-issuer "${OIDC_ISSUER}" \
             "${CHECKSUM_PATH}"
 
-      - name: Attest SLSA provenance and SPDX SBOM
-        uses: pretty-good-software-org/ci-shared/actions/release/attest@83dd7f3816fdf5561eac74967cbf6040f2ad0fca # main
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/terraform-provider-github.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest SLSA v1.0 provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ./dist/*.zip
-          sbom-source-path: .
+
+      - name: Attest SPDX SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ./dist/*.zip
+          predicate-type: https://spdx.dev/Document
+          predicate-path: dist/terraform-provider-github.spdx.json
 
       - name: Publish OpenTofu OCI mirror
         id: oci
