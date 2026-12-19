@@ -127,19 +127,24 @@ func TestGithubOrganizationImmutableReleases(t *testing.T) {
 		}
 	})
 
-	t.Run("read_selected_without_managed_ids_skips_repository_list", func(t *testing.T) {
+	t.Run("read_selected_detects_empty_to_nonempty_drift", func(t *testing.T) {
 		t.Parallel()
 
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if r.Method == http.MethodGet && r.URL.Path == "/orgs/test-org/settings/immutable-releases" {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/orgs/test-org/settings/immutable-releases":
 				if _, err := fmt.Fprint(w, `{"enforced_repositories":"selected"}`); err != nil {
-					t.Errorf("write GET response: %v", err)
+					t.Errorf("write GET settings response: %v", err)
 				}
-				return
+			case r.Method == http.MethodGet && r.URL.Path == "/orgs/test-org/settings/immutable-releases/repositories":
+				if _, err := fmt.Fprint(w, `{"total_count":1,"repositories":[{"id":303}]}`); err != nil {
+					t.Errorf("write GET repos response: %v", err)
+				}
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
 			}
-			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
 		})
 
 		meta := newTestOrgOwner(t, handler)
@@ -155,6 +160,58 @@ func TestGithubOrganizationImmutableReleases(t *testing.T) {
 		}
 		if got, _ := d.Get("enforced_repositories").(string); got != "selected" {
 			t.Errorf("enforced_repositories: got %q, want %q", got, "selected")
+		}
+		if got := extractSortedRepositoryIDs(d); !slices.Equal(got, []int64{303}) {
+			t.Errorf("state selected_repository_ids: got %v, want [303]", got)
+		}
+	})
+
+	t.Run("create_rejects_selected_ids_when_policy_not_selected", func(t *testing.T) {
+		t.Parallel()
+
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected request before validation failure: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+
+		meta := newTestOrgOwner(t, handler)
+		res := resourceGithubOrganizationImmutableReleases()
+		d := schema.TestResourceDataRaw(t, res.Schema, map[string]any{
+			"enforced_repositories":   "all",
+			"selected_repository_ids": []any{101},
+		})
+
+		if diags := resourceGithubOrganizationImmutableReleasesCreate(context.Background(), d, meta); !diags.HasError() {
+			t.Fatal("expected error for selected_repository_ids with enforced_repositories=all, got nil")
+		}
+	})
+
+	t.Run("read_and_delete_handle_404_gracefully", func(t *testing.T) {
+		t.Parallel()
+
+		handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
+		})
+
+		meta := newTestOrgOwner(t, handler)
+		res := resourceGithubOrganizationImmutableReleases()
+		d := schema.TestResourceDataRaw(t, res.Schema, map[string]any{
+			"enforced_repositories": "all",
+		})
+		d.SetId("test-org")
+
+		if diags := resourceGithubOrganizationImmutableReleasesRead(context.Background(), d, meta); diags.HasError() {
+			t.Fatalf("Read on 404 failed: %v", diags)
+		}
+		if d.Id() != "" {
+			t.Errorf("Read on 404 should clear Id, got %q", d.Id())
+		}
+
+		d.SetId("test-org")
+		if diags := resourceGithubOrganizationImmutableReleasesDelete(context.Background(), d, meta); diags.HasError() {
+			t.Fatalf("Delete on 404 failed: %v", diags)
 		}
 	})
 

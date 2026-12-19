@@ -2,7 +2,9 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 
 	"github.com/google/go-github/v92/github"
@@ -104,6 +106,11 @@ func resourceGithubOrganizationImmutableReleasesRead(ctx context.Context, d *sch
 
 	settings, _, err := meta.v3client.Organizations.GetImmutableReleasesSettings(ctx, meta.name)
 	if err != nil {
+		if isHTTPNotFound(err) {
+			d.SetId("")
+			return nil
+		}
+
 		return diag.FromErr(fmt.Errorf("read organization immutable releases settings: %w", err))
 	}
 
@@ -117,11 +124,6 @@ func resourceGithubOrganizationImmutableReleasesRead(ctx context.Context, d *sch
 			return diag.FromErr(err)
 		}
 
-		return nil
-	}
-
-	selectedSet, _ := d.Get("selected_repository_ids").(*schema.Set)
-	if selectedSet == nil || selectedSet.Len() == 0 {
 		return nil
 	}
 
@@ -148,6 +150,10 @@ func resourceGithubOrganizationImmutableReleasesDelete(ctx context.Context, _ *s
 		EnforcedRepositories: &none,
 	}
 	if _, err := meta.v3client.Organizations.UpdateImmutableReleasesSettings(ctx, meta.name, policy); err != nil {
+		if isHTTPNotFound(err) {
+			return nil
+		}
+
 		return diag.FromErr(fmt.Errorf("reset organization immutable releases settings: %w", err))
 	}
 
@@ -192,6 +198,9 @@ func resourceGithubOrganizationImmutableReleasesImport(ctx context.Context, d *s
 func applyOrganizationImmutableReleases(ctx context.Context, meta *Owner, d *schema.ResourceData) error {
 	enforced, _ := d.Get("enforced_repositories").(string)
 	repoIDs := extractSortedRepositoryIDs(d)
+	if enforced != immutableReleasesPolicySelected && len(repoIDs) > 0 {
+		return fmt.Errorf("selected_repository_ids is only valid when enforced_repositories is set to %q", immutableReleasesPolicySelected)
+	}
 
 	policy := github.ImmutableReleasePolicy{
 		EnforcedRepositories: &enforced,
@@ -211,6 +220,11 @@ func applyOrganizationImmutableReleases(ctx context.Context, meta *Owner, d *sch
 	}
 
 	return nil
+}
+
+func isHTTPNotFound(err error) bool {
+	var ghErr *github.ErrorResponse
+	return errors.As(err, &ghErr) && ghErr.Response != nil && ghErr.Response.StatusCode == http.StatusNotFound
 }
 
 func extractSortedRepositoryIDs(d *schema.ResourceData) []int64 {
