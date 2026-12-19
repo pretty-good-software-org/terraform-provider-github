@@ -1,0 +1,1 @@
+terraform import github_organization_immutable_releases.this my-org
