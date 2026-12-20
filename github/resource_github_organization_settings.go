@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/google/go-github/v92/github"
+	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 )
@@ -169,8 +170,33 @@ func resourceGithubOrganizationSettings() *schema.Resource {
 				Default:     false,
 				Description: "Whether or not secret scanning push protection is enabled for new repositories.",
 			},
+			"deploy_keys_enabled_for_repositories": {
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Computed:    true,
+				Description: "Whether or not deploy keys can be added and used for repositories in the organization.",
+			},
 		},
 	}
+}
+
+// shouldIncludeOptionalComputedBool returns true when an Optional+Computed boolean
+// attribute should be sent in PATCH /orgs/{org}. On updates it tracks d.HasChange;
+// on creates it inspects raw config so explicit false is preserved while omitted
+// config leaves the existing organization value untouched.
+func shouldIncludeOptionalComputedBool(d *schema.ResourceData, isUpdate bool, fieldName string) bool {
+	if isUpdate {
+		return d.HasChange(fieldName)
+	}
+	rawCfg := d.GetRawConfig()
+	if !rawCfg.IsNull() && rawCfg.IsKnown() {
+		v, diags := d.GetRawConfigAt(cty.GetAttrPath(fieldName))
+		if !diags.HasError() {
+			return !v.IsNull() && v.IsKnown()
+		}
+	}
+	_, ok := d.GetOk(fieldName)
+	return ok
 }
 
 // buildOrganizationSettings creates a github.Organization struct with only the fields that are explicitly configured.
@@ -290,6 +316,11 @@ func buildOrganizationSettings(d *schema.ResourceData, isEnterprise bool) *githu
 	if shouldInclude("secret_scanning_push_protection_enabled_for_new_repositories") {
 		settings.SecretScanningPushProtectionEnabledForNewRepos = new(d.Get("secret_scanning_push_protection_enabled_for_new_repositories").(bool))
 	}
+	if shouldIncludeOptionalComputedBool(d, isUpdate, "deploy_keys_enabled_for_repositories") {
+		if deployKeysEnabled, ok := d.Get("deploy_keys_enabled_for_repositories").(bool); ok {
+			settings.DeployKeysEnabledForRepositories = new(deployKeysEnabled)
+		}
+	}
 
 	// Enterprise-specific field
 	if isEnterprise {
@@ -398,6 +429,9 @@ func resourceGithubOrganizationSettingsCreateOrUpdate(d *schema.ResourceData, me
 	}
 	if settings.SecretScanningPushProtectionEnabledForNewRepos != nil {
 		log.Printf("[DEBUG]   SecretScanningPushProtectionEnabledForNewRepos: %v", *settings.SecretScanningPushProtectionEnabledForNewRepos)
+	}
+	if settings.DeployKeysEnabledForRepositories != nil {
+		log.Printf("[DEBUG]   DeployKeysEnabledForRepositories: %v", *settings.DeployKeysEnabledForRepositories)
 	}
 
 	orgSettings, _, err := client.Organizations.Edit(ctx, org, settings)
@@ -510,6 +544,9 @@ func resourceGithubOrganizationSettingsRead(d *schema.ResourceData, meta any) er
 		return err
 	}
 	if err = d.Set("secret_scanning_push_protection_enabled_for_new_repositories", orgSettings.GetSecretScanningPushProtectionEnabledForNewRepos()); err != nil {
+		return err
+	}
+	if err = d.Set("deploy_keys_enabled_for_repositories", orgSettings.GetDeployKeysEnabledForRepositories()); err != nil {
 		return err
 	}
 	return nil
