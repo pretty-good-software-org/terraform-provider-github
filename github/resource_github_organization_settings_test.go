@@ -1,9 +1,14 @@
 package github
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"testing"
 
+	"github.com/hashicorp/go-cty/cty"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 )
 
@@ -611,5 +616,269 @@ func TestAccGithubOrganizationSettings(t *testing.T) {
 				},
 			})
 		})
+	})
+}
+
+func TestGithubOrganizationSettingsDeployKeys(t *testing.T) {
+	t.Parallel()
+
+	newOrgSettingsResourceData := func(
+		t *testing.T,
+		res *schema.Resource,
+		prior map[string]string,
+		diffAttrs map[string]*terraform.ResourceAttrDiff,
+		rawDeployKeys cty.Value,
+	) *schema.ResourceData {
+		t.Helper()
+		state := &terraform.InstanceState{Attributes: prior}
+		if id, ok := prior["id"]; ok {
+			state.ID = id
+		}
+		diff := &terraform.InstanceDiff{
+			Attributes: diffAttrs,
+			RawConfig: cty.ObjectVal(map[string]cty.Value{
+				"billing_email":                        cty.StringVal("ops@example.com"),
+				"deploy_keys_enabled_for_repositories": rawDeployKeys,
+			}),
+		}
+		d, err := schema.InternalMap(res.Schema).Data(state, diff)
+		if err != nil {
+			t.Fatalf("build ResourceData: %v", err)
+		}
+		return d
+	}
+
+	t.Run("read_populates_deploy_keys_enabled_for_repositories", func(t *testing.T) {
+		t.Parallel()
+
+		for _, liveValue := range []bool{true, false} {
+			liveValue := liveValue
+			t.Run(fmt.Sprintf("live_%t", liveValue), func(t *testing.T) {
+				t.Parallel()
+
+				handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					if r.Method != http.MethodGet || r.URL.Path != "/orgs/test-org" {
+						t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"id":123,"billing_email":"ops@example.com","deploy_keys_enabled_for_repositories":%t}`, liveValue)
+				})
+
+				meta := newTestOrgOwner(t, handler)
+				res := resourceGithubOrganizationSettings()
+				d := schema.TestResourceDataRaw(t, res.Schema, map[string]any{
+					"billing_email": "ops@example.com",
+				})
+				d.SetId("123")
+
+				if err := resourceGithubOrganizationSettingsRead(d, meta); err != nil {
+					t.Fatalf("Read failed: %v", err)
+				}
+				if got := d.Get("deploy_keys_enabled_for_repositories").(bool); got != liveValue {
+					t.Errorf("deploy_keys_enabled_for_repositories: got %t, want %t", got, liveValue)
+				}
+			})
+		}
+	})
+
+	t.Run("create_explicit_false_sends_false_and_persists", func(t *testing.T) {
+		t.Parallel()
+
+		var patchBody map[string]any
+		liveDeployKeys := true
+
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/orgs/test-org":
+				_, _ = fmt.Fprintf(w, `{"id":123,"billing_email":"ops@example.com","deploy_keys_enabled_for_repositories":%t,"plan":{"name":"enterprise"}}`, liveDeployKeys)
+			case r.Method == http.MethodPatch && r.URL.Path == "/orgs/test-org":
+				if err := json.NewDecoder(r.Body).Decode(&patchBody); err != nil {
+					t.Errorf("decode PATCH body: %v", err)
+				}
+				if v, ok := patchBody["deploy_keys_enabled_for_repositories"].(bool); ok {
+					liveDeployKeys = v
+				}
+				_, _ = fmt.Fprintf(w, `{"id":123,"billing_email":"ops@example.com","deploy_keys_enabled_for_repositories":%t}`, liveDeployKeys)
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+
+		meta := newTestOrgOwner(t, handler)
+		res := resourceGithubOrganizationSettings()
+		d := newOrgSettingsResourceData(
+			t,
+			res,
+			map[string]string{},
+			map[string]*terraform.ResourceAttrDiff{
+				"billing_email":                        {New: "ops@example.com"},
+				"deploy_keys_enabled_for_repositories": {New: "false"},
+			},
+			cty.False,
+		)
+
+		if err := resourceGithubOrganizationSettingsCreateOrUpdate(d, meta); err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		gotPatch, present := patchBody["deploy_keys_enabled_for_repositories"]
+		if !present {
+			t.Fatalf("PATCH body omitted deploy_keys_enabled_for_repositories: %#v", patchBody)
+		}
+		if gotPatch != false {
+			t.Errorf("PATCH deploy_keys_enabled_for_repositories: got %v, want false", gotPatch)
+		}
+		if got := d.Get("deploy_keys_enabled_for_repositories").(bool); got {
+			t.Errorf("state deploy_keys_enabled_for_repositories: got true, want false")
+		}
+	})
+
+	t.Run("create_omitted_does_not_send_deploy_keys_and_preserves_false", func(t *testing.T) {
+		t.Parallel()
+
+		var patchBody map[string]any
+
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/orgs/test-org":
+				_, _ = fmt.Fprint(w, `{"id":123,"billing_email":"ops@example.com","deploy_keys_enabled_for_repositories":false,"plan":{"name":"enterprise"}}`)
+			case r.Method == http.MethodPatch && r.URL.Path == "/orgs/test-org":
+				if err := json.NewDecoder(r.Body).Decode(&patchBody); err != nil {
+					t.Errorf("decode PATCH body: %v", err)
+				}
+				_, _ = fmt.Fprint(w, `{"id":123,"billing_email":"ops@example.com","deploy_keys_enabled_for_repositories":false}`)
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+
+		meta := newTestOrgOwner(t, handler)
+		res := resourceGithubOrganizationSettings()
+		d := newOrgSettingsResourceData(
+			t,
+			res,
+			map[string]string{},
+			map[string]*terraform.ResourceAttrDiff{
+				"billing_email": {New: "ops@example.com"},
+			},
+			cty.NullVal(cty.Bool),
+		)
+
+		if err := resourceGithubOrganizationSettingsCreateOrUpdate(d, meta); err != nil {
+			t.Fatalf("Create failed: %v", err)
+		}
+		if _, present := patchBody["deploy_keys_enabled_for_repositories"]; present {
+			t.Errorf("PATCH body unexpectedly included deploy_keys_enabled_for_repositories when omitted: %#v", patchBody)
+		}
+		if got := d.Get("deploy_keys_enabled_for_repositories").(bool); got {
+			t.Errorf("state deploy_keys_enabled_for_repositories: got true, want false")
+		}
+	})
+
+	t.Run("update_true_to_false_sends_false", func(t *testing.T) {
+		t.Parallel()
+
+		var patchBody map[string]any
+		liveDeployKeys := true
+
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/orgs/test-org":
+				_, _ = fmt.Fprintf(w, `{"id":123,"billing_email":"ops@example.com","deploy_keys_enabled_for_repositories":%t,"plan":{"name":"enterprise"}}`, liveDeployKeys)
+			case r.Method == http.MethodPatch && r.URL.Path == "/orgs/test-org":
+				if err := json.NewDecoder(r.Body).Decode(&patchBody); err != nil {
+					t.Errorf("decode PATCH body: %v", err)
+				}
+				if v, ok := patchBody["deploy_keys_enabled_for_repositories"].(bool); ok {
+					liveDeployKeys = v
+				}
+				_, _ = fmt.Fprintf(w, `{"id":123,"billing_email":"ops@example.com","deploy_keys_enabled_for_repositories":%t}`, liveDeployKeys)
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+
+		meta := newTestOrgOwner(t, handler)
+		res := resourceGithubOrganizationSettings()
+		d := newOrgSettingsResourceData(
+			t,
+			res,
+			map[string]string{
+				"id":                                   "123",
+				"billing_email":                        "ops@example.com",
+				"deploy_keys_enabled_for_repositories": "true",
+			},
+			map[string]*terraform.ResourceAttrDiff{
+				"deploy_keys_enabled_for_repositories": {Old: "true", New: "false"},
+			},
+			cty.False,
+		)
+
+		if err := resourceGithubOrganizationSettingsCreateOrUpdate(d, meta); err != nil {
+			t.Fatalf("Update failed: %v", err)
+		}
+		gotPatch, present := patchBody["deploy_keys_enabled_for_repositories"]
+		if !present || gotPatch != false {
+			t.Fatalf("PATCH deploy_keys_enabled_for_repositories: got (%v, present=%t), want (false, true)", gotPatch, present)
+		}
+		if got := d.Get("deploy_keys_enabled_for_repositories").(bool); got {
+			t.Errorf("state deploy_keys_enabled_for_repositories: got true, want false")
+		}
+	})
+
+	t.Run("update_unchanged_omits_deploy_keys_from_patch", func(t *testing.T) {
+		t.Parallel()
+
+		var patchBody map[string]any
+
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/orgs/test-org":
+				_, _ = fmt.Fprint(w, `{"id":123,"billing_email":"ops@example.com","company":"New Co","deploy_keys_enabled_for_repositories":false,"plan":{"name":"enterprise"}}`)
+			case r.Method == http.MethodPatch && r.URL.Path == "/orgs/test-org":
+				if err := json.NewDecoder(r.Body).Decode(&patchBody); err != nil {
+					t.Errorf("decode PATCH body: %v", err)
+				}
+				_, _ = fmt.Fprint(w, `{"id":123,"billing_email":"ops@example.com","company":"New Co","deploy_keys_enabled_for_repositories":false}`)
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+
+		meta := newTestOrgOwner(t, handler)
+		res := resourceGithubOrganizationSettings()
+		d := newOrgSettingsResourceData(
+			t,
+			res,
+			map[string]string{
+				"id":                                   "123",
+				"billing_email":                        "ops@example.com",
+				"company":                              "Old Co",
+				"deploy_keys_enabled_for_repositories": "false",
+			},
+			map[string]*terraform.ResourceAttrDiff{
+				"company": {Old: "Old Co", New: "New Co"},
+			},
+			cty.NullVal(cty.Bool),
+		)
+
+		if err := resourceGithubOrganizationSettingsCreateOrUpdate(d, meta); err != nil {
+			t.Fatalf("Update failed: %v", err)
+		}
+		if _, present := patchBody["deploy_keys_enabled_for_repositories"]; present {
+			t.Errorf("PATCH body unexpectedly included unchanged deploy_keys_enabled_for_repositories: %#v", patchBody)
+		}
+		if got := d.Get("deploy_keys_enabled_for_repositories").(bool); got {
+			t.Errorf("state deploy_keys_enabled_for_repositories: got true, want false")
+		}
 	})
 }
