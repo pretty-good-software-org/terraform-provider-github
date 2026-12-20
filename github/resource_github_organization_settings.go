@@ -317,7 +317,9 @@ func buildOrganizationSettings(d *schema.ResourceData, isEnterprise bool) *githu
 		settings.SecretScanningPushProtectionEnabledForNewRepos = new(d.Get("secret_scanning_push_protection_enabled_for_new_repositories").(bool))
 	}
 	if shouldIncludeOptionalComputedBool(d, isUpdate, "deploy_keys_enabled_for_repositories") {
-		settings.DeployKeysEnabledForRepositories = new(d.Get("deploy_keys_enabled_for_repositories").(bool))
+		if deployKeysEnabled, ok := d.Get("deploy_keys_enabled_for_repositories").(bool); ok {
+			settings.DeployKeysEnabledForRepositories = new(deployKeysEnabled)
+		}
 	}
 
 	// Enterprise-specific field
